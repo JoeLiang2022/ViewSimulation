@@ -1,8 +1,8 @@
 name: Home123 CI
-# home_ci 模板版本 11（runner 池）
-# 由總管 AI 建立（Joe 2026-12-04：這個 repo 的自架 runner——desktop-vs6mb6k（Windows）與 WSL Linux——共用一個池，
-# GitHub 把 job 交給閒著的那台；一台失敗先換另一台重跑，兩台都失敗才退回總管 CI）。
-# 驗收步驟寫在 .supervisor/ci.toml（與總管 CI 共用同一份定義），這裡不要另外加步驟。
+# home_ci 模板版本 12（runner 池，容器內驗收）；產生檔內容 7dacad2c745a
+# 由總管 AI 建立（Joe 2026-12-04：自架 runner——desktop-vs6mb6k（Windows）與 WSL Linux——共用一個池，誰閒誰接；
+# 一台失敗先換另一台，兩台都失敗才退回總管 CI）。驗收一律在同一個 Linux 容器裡跑（.supervisor/ci.Dockerfile），
+# runner 只需要 Docker。驗收步驟寫在 .supervisor/ci.toml（與總管 CI 共用同一份定義），這裡不要另外加步驟。
 run-name: "${{ inputs.pr && format('Home123 retry PR #{0} {1}', inputs.pr, inputs.labels) || github.event.pull_request.title || github.workflow }}"
 
 on:
@@ -34,12 +34,13 @@ jobs:
     runs-on: ${{ fromJSON(inputs.labels || '["self-hosted"]') }}
     timeout-minutes: 30
     steps:
-      # ---- Windows（desktop-vs6mb6k）：一律 PowerShell；C:\Windows\system32\bash.EXE 是空殼 WSL（模板版本 2、3）
+      # Windows：git 預設把換行改成 CRLF，進 Linux 容器後 bash 腳本會壞；先關掉再 checkout
       - name: Trust this workspace before checkout
         if: runner.os == 'Windows'
         shell: powershell
         run: |
           if (-not $env:GITHUB_WORKSPACE) { throw "GITHUB_WORKSPACE is missing" }
+          git config --global core.autocrlf false
           git config --global --add safe.directory ($env:GITHUB_WORKSPACE.Replace([char]92, [char]47))
           if ($LASTEXITCODE -ne 0) { exit 1 }
 
@@ -48,69 +49,62 @@ jobs:
         with:
           persist-credentials: false
 
-      # Python 一律由 uv 提供，uv 與它下載的 Python 都放在這個 runner 自己的 RUNNER_TOOL_CACHE：
-      # setup-python 在 NetworkService 帳號下沒有登錄檔權限（模板版本 4–6）；共用家目錄會互鎖 uv.exe（版本 7）。
-      - name: Install uv (Windows)
+      # runner 只需要 Docker（Linux 容器）。這一步失敗是 runner 環境問題，總管改派另一台或總管 CI，不算 PR 失敗。
+      - name: Prepare runner (Docker)
         if: runner.os == 'Windows'
         shell: powershell
         run: |
-          $dir = Join-Path $env:RUNNER_TOOL_CACHE "uv"
-          $env:UV_INSTALL_DIR = $dir
-          $env:UV_NO_MODIFY_PATH = "1"
-          if (-not (Test-Path (Join-Path $dir "uv.exe"))) {
-            powershell -ExecutionPolicy ByPass -NoProfile -Command "irm https://astral.sh/uv/install.ps1 | iex"
-            if ($LASTEXITCODE -ne 0) { exit 1 }
-          }
-          Add-Content -Path $env:GITHUB_PATH -Value $dir -Encoding ascii
-          Add-Content -Path $env:GITHUB_ENV -Value "UV_PYTHON_INSTALL_DIR=$(Join-Path $dir 'python')" -Encoding ascii
-          Add-Content -Path $env:GITHUB_ENV -Value "UV_CACHE_DIR=$(Join-Path $dir 'cache')" -Encoding ascii
-          # 公司網路的 TLS 檢查：uv 改用系統憑證，否則下載 Python 會 UnknownIssuer（模板版本 10）
-          Add-Content -Path $env:GITHUB_ENV -Value "UV_NATIVE_TLS=1" -Encoding ascii
+          if (-not (Get-Command docker -ErrorAction SilentlyContinue)) {
+            Write-Output "::error::sup-runner-env: Docker CLI is missing on $env:RUNNER_NAME (install Docker Desktop)"; exit 1 }
+          $os = docker info --format '{{.OSType}}' 2>$null
+          if ($LASTEXITCODE -ne 0 -or $os -ne 'linux') {
+            Write-Output "::error::sup-runner-env: Docker Linux engine is not running on $env:RUNNER_NAME (start Docker Desktop, Linux containers)"; exit 1 }
+          docker image inspect sup-ci:d5aea7422966 *> $null
+          if ($LASTEXITCODE -ne 0) {
+            docker build -t sup-ci:d5aea7422966 -f .supervisor/ci.Dockerfile .supervisor
+            if ($LASTEXITCODE -ne 0) { Write-Output "::error::sup-runner-env: building sup-ci:d5aea7422966 failed"; exit 1 } }
+          docker images sup-ci --format '{{.Repository}}:{{.Tag}}' | Where-Object { $_ -ne 'sup-ci:d5aea7422966' } | ForEach-Object { docker rmi $_ *> $null }
+          # 主機信任的 CA（含公司網路的 TLS 檢查憑證）給容器用
+          $sb = New-Object System.Text.StringBuilder
+          foreach ($store in 'Cert:\LocalMachine\Root', 'Cert:\LocalMachine\CA', 'Cert:\CurrentUser\Root') {
+            Get-ChildItem $store -ErrorAction SilentlyContinue | ForEach-Object {
+              [void]$sb.Append("-----BEGIN CERTIFICATE-----`n" + [Convert]::ToBase64String($_.RawData, 'InsertLineBreaks') + "`n-----END CERTIFICATE-----`n") } }
+          [IO.File]::WriteAllText((Join-Path $env:RUNNER_TEMP 'sup-ca.pem'), $sb.ToString().Replace("`r", ""))
+          exit 0
 
-      - name: Install uv (Linux)
+      - name: Prepare runner (Docker)
         if: runner.os != 'Windows'
         shell: bash
         run: |
-          dir="$RUNNER_TOOL_CACHE/uv"
-          if [ ! -x "$dir/uv" ]; then
-            curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR="$dir" UV_NO_MODIFY_PATH=1 sh
+          if ! command -v docker >/dev/null; then
+            echo "::error::sup-runner-env: Docker CLI is missing on $RUNNER_NAME"; exit 1; fi
+          if [ "$(docker info --format '{{.OSType}}' 2>/dev/null)" != linux ]; then
+            echo "::error::sup-runner-env: Docker engine is not reachable on $RUNNER_NAME"; exit 1; fi
+          if ! docker image inspect sup-ci:d5aea7422966 >/dev/null 2>&1; then
+            docker build -t sup-ci:d5aea7422966 -f .supervisor/ci.Dockerfile .supervisor \
+              || { echo "::error::sup-runner-env: building sup-ci:d5aea7422966 failed"; exit 1; }
           fi
-          echo "$dir" >> "$GITHUB_PATH"
-          echo "UV_PYTHON_INSTALL_DIR=$dir/python" >> "$GITHUB_ENV"
-          echo "UV_CACHE_DIR=$dir/cache" >> "$GITHUB_ENV"
-          echo "UV_NATIVE_TLS=1" >> "$GITHUB_ENV"
-          if [ -f /etc/ssl/certs/ca-certificates.crt ]; then
-            echo "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt" >> "$GITHUB_ENV"
-          fi
+          docker images sup-ci --format '{{.Repository}}:{{.Tag}}' | grep -vx 'sup-ci:d5aea7422966' | xargs -r docker rmi >/dev/null 2>&1 || true
+          ca="$RUNNER_TEMP/sup-ca.pem"; : > "$ca"
+          for f in /etc/ssl/certs/ca-certificates.crt /etc/pki/tls/certs/ca-bundle.crt; do
+            [ -f "$f" ] && cat "$f" >> "$ca"; done
+          true
 
-      - name: Read tool versions from .supervisor/ci.toml (Windows)
-        id: tools_win
+      - name: Run acceptance in container
         if: runner.os == 'Windows'
         shell: powershell
-        env:
-          PYTHONUTF8: '1'
-        run: uv run --no-project --python 3.12 .supervisor/home_ci.py --tools --output "$env:GITHUB_OUTPUT"
+        run: |
+          docker run --rm -v "${env:GITHUB_WORKSPACE}:/src:ro" -v sup-ci-cache:/cache `
+            -v "$(Join-Path $env:RUNNER_TEMP 'sup-ca.pem'):/host-ca.pem:ro" `
+            -e HTTP_PROXY -e HTTPS_PROXY -e NO_PROXY -e http_proxy -e https_proxy -e no_proxy `
+            sup-ci:d5aea7422966 python3 /src/.supervisor/home_ci.py
+          exit $LASTEXITCODE
 
-      - name: Read tool versions from .supervisor/ci.toml (Linux)
-        id: tools_linux
+      - name: Run acceptance in container
         if: runner.os != 'Windows'
         shell: bash
-        run: uv run --no-project --python 3.12 .supervisor/home_ci.py --tools --output "$GITHUB_OUTPUT"
-
-      - name: Setup Node
-        if: steps.tools_win.outputs.node != '' || steps.tools_linux.outputs.node != ''
-        uses: actions/setup-node@v4
-        with:
-          node-version: ${{ steps.tools_win.outputs.node || steps.tools_linux.outputs.node }}
-
-      - name: Run acceptance steps from .supervisor/ci.toml (Windows)
-        if: runner.os == 'Windows'
-        shell: powershell
-        env:
-          PYTHONUTF8: '1'
-        run: uv run --no-project --python 3.12 .supervisor/home_ci.py
-
-      - name: Run acceptance steps from .supervisor/ci.toml (Linux)
-        if: runner.os != 'Windows'
-        shell: bash
-        run: uv run --no-project --python 3.12 .supervisor/home_ci.py
+        run: |
+          docker run --rm -v "$GITHUB_WORKSPACE:/src:ro" -v sup-ci-cache:/cache \
+            -v "$RUNNER_TEMP/sup-ca.pem:/host-ca.pem:ro" \
+            -e HTTP_PROXY -e HTTPS_PROXY -e NO_PROXY -e http_proxy -e https_proxy -e no_proxy \
+            sup-ci:d5aea7422966 python3 /src/.supervisor/home_ci.py

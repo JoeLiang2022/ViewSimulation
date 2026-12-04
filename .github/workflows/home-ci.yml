@@ -1,0 +1,116 @@
+name: Home123 CI
+# home_ci 模板版本 11（runner 池）
+# 由總管 AI 建立（Joe 2026-12-04：這個 repo 的自架 runner——desktop-vs6mb6k（Windows）與 WSL Linux——共用一個池，
+# GitHub 把 job 交給閒著的那台；一台失敗先換另一台重跑，兩台都失敗才退回總管 CI）。
+# 驗收步驟寫在 .supervisor/ci.toml（與總管 CI 共用同一份定義），這裡不要另外加步驟。
+run-name: "${{ inputs.pr && format('Home123 retry PR #{0} {1}', inputs.pr, inputs.labels) || github.event.pull_request.title || github.workflow }}"
+
+on:
+  workflow_dispatch:
+    inputs:
+      pr:
+        description: 總管重跑時填 PR 號碼
+        required: false
+        default: ''
+      labels:
+        description: runs-on 標籤（JSON 陣列）
+        required: false
+        default: '["self-hosted"]'
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: home123-${{ github.workflow }}-${{ github.event.pull_request.number || inputs.pr || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    name: Test on Home123
+    # 不在個人電腦上跑 fork 來的程式
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ${{ fromJSON(inputs.labels || '["self-hosted"]') }}
+    timeout-minutes: 30
+    steps:
+      # ---- Windows（desktop-vs6mb6k）：一律 PowerShell；C:\Windows\system32\bash.EXE 是空殼 WSL（模板版本 2、3）
+      - name: Trust this workspace before checkout
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          if (-not $env:GITHUB_WORKSPACE) { throw "GITHUB_WORKSPACE is missing" }
+          git config --global --add safe.directory ($env:GITHUB_WORKSPACE.Replace([char]92, [char]47))
+          if ($LASTEXITCODE -ne 0) { exit 1 }
+
+      - name: Checkout source
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+
+      # Python 一律由 uv 提供，uv 與它下載的 Python 都放在這個 runner 自己的 RUNNER_TOOL_CACHE：
+      # setup-python 在 NetworkService 帳號下沒有登錄檔權限（模板版本 4–6）；共用家目錄會互鎖 uv.exe（版本 7）。
+      - name: Install uv (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        run: |
+          $dir = Join-Path $env:RUNNER_TOOL_CACHE "uv"
+          $env:UV_INSTALL_DIR = $dir
+          $env:UV_NO_MODIFY_PATH = "1"
+          if (-not (Test-Path (Join-Path $dir "uv.exe"))) {
+            powershell -ExecutionPolicy ByPass -NoProfile -Command "irm https://astral.sh/uv/install.ps1 | iex"
+            if ($LASTEXITCODE -ne 0) { exit 1 }
+          }
+          Add-Content -Path $env:GITHUB_PATH -Value $dir -Encoding ascii
+          Add-Content -Path $env:GITHUB_ENV -Value "UV_PYTHON_INSTALL_DIR=$(Join-Path $dir 'python')" -Encoding ascii
+          Add-Content -Path $env:GITHUB_ENV -Value "UV_CACHE_DIR=$(Join-Path $dir 'cache')" -Encoding ascii
+          # 公司網路的 TLS 檢查：uv 改用系統憑證，否則下載 Python 會 UnknownIssuer（模板版本 10）
+          Add-Content -Path $env:GITHUB_ENV -Value "UV_NATIVE_TLS=1" -Encoding ascii
+
+      - name: Install uv (Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          dir="$RUNNER_TOOL_CACHE/uv"
+          if [ ! -x "$dir/uv" ]; then
+            curl -LsSf https://astral.sh/uv/install.sh | env UV_INSTALL_DIR="$dir" UV_NO_MODIFY_PATH=1 sh
+          fi
+          echo "$dir" >> "$GITHUB_PATH"
+          echo "UV_PYTHON_INSTALL_DIR=$dir/python" >> "$GITHUB_ENV"
+          echo "UV_CACHE_DIR=$dir/cache" >> "$GITHUB_ENV"
+          echo "UV_NATIVE_TLS=1" >> "$GITHUB_ENV"
+          if [ -f /etc/ssl/certs/ca-certificates.crt ]; then
+            echo "SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt" >> "$GITHUB_ENV"
+          fi
+
+      - name: Read tool versions from .supervisor/ci.toml (Windows)
+        id: tools_win
+        if: runner.os == 'Windows'
+        shell: powershell
+        env:
+          PYTHONUTF8: '1'
+        run: uv run --no-project --python 3.12 .supervisor/home_ci.py --tools --output "$env:GITHUB_OUTPUT"
+
+      - name: Read tool versions from .supervisor/ci.toml (Linux)
+        id: tools_linux
+        if: runner.os != 'Windows'
+        shell: bash
+        run: uv run --no-project --python 3.12 .supervisor/home_ci.py --tools --output "$GITHUB_OUTPUT"
+
+      - name: Setup Node
+        if: steps.tools_win.outputs.node != '' || steps.tools_linux.outputs.node != ''
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ steps.tools_win.outputs.node || steps.tools_linux.outputs.node }}
+
+      - name: Run acceptance steps from .supervisor/ci.toml (Windows)
+        if: runner.os == 'Windows'
+        shell: powershell
+        env:
+          PYTHONUTF8: '1'
+        run: uv run --no-project --python 3.12 .supervisor/home_ci.py
+
+      - name: Run acceptance steps from .supervisor/ci.toml (Linux)
+        if: runner.os != 'Windows'
+        shell: bash
+        run: uv run --no-project --python 3.12 .supervisor/home_ci.py

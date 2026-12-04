@@ -1,0 +1,17 @@
+# 總管 CI 的驗收定義（最小格式）。總管依序執行每個 [[steps]]，任何一步失敗就算失敗。
+# 格式說明：[tools] 寫版本；[[steps]] 必填 name、run，可選 dir、env。不是 GitHub Actions。
+
+[[steps]]
+name = "Install Playwright (Python)"
+run = "pip install --quiet playwright==1.65.2"
+
+[[steps]]
+name = "Syntax check all JS files"
+run = '''
+set -e
+find js data -name '*.js' -print -exec node --check {} \;
+'''
+
+[[steps]]
+name = "Browser acceptance tests"
+run = "python3 -m unittest tests.test_browser -v"

@@ -3,7 +3,11 @@
 
 [[steps]]
 name = "Install Playwright (Python)"
-run = "pip install --quiet playwright==1.65.2"
+run = '''
+set -e
+pip install --quiet playwright==1.65.2
+python -m playwright install --with-deps chromium
+'''
 
 [[steps]]
 name = "Syntax check all JS files"

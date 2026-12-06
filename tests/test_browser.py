@@ -55,29 +55,35 @@ class BrowserTestCase(unittest.TestCase):
         """Start HTTP server and launch browser once for all tests."""
         # Find project root (where index.html is)
         repo_root = Path(__file__).parent.parent.resolve()
-        
+
         # Start HTTP server on random free port
         cls.port = find_free_port()
         cls.base_url = f"http://127.0.0.1:{cls.port}"
-        
+
         cls.server_process = subprocess.Popen(
             [sys.executable, '-m', 'http.server', str(cls.port), '--directory', str(repo_root)],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
             cwd=repo_root
         )
-        
-        # Wait for server to be ready
-        if not wait_for_server(cls.base_url, timeout=10):
+
+        # Wait for server to be ready. Give it extra budget on slow
+        # self-hosted runners (WSL / shared Docker hosts).
+        if not wait_for_server(cls.base_url, timeout=30):
             cls.server_process.terminate()
             cls.server_process.wait()
             raise RuntimeError(f"HTTP server failed to start on port {cls.port}")
-        
-        # Launch Playwright browser
+
+        # Launch Playwright browser. --no-sandbox is required when
+        # running as root inside the container used by Home123 runners.
         cls.playwright = sync_playwright().start()
         cls.browser = cls.playwright.chromium.launch(
             headless=True,
-            args=['--use-gl=swiftshader']  # Software WebGL for CI
+            args=[
+                '--use-gl=swiftshader',   # Software WebGL for CI
+                '--no-sandbox',           # root in container
+                '--disable-dev-shm-usage',  # /dev/shm is small in CI
+            ],
         )
     
     @classmethod
@@ -121,27 +127,31 @@ class ViewSimulationTests(BrowserTestCase):
     
     def test_index_loads_without_js_errors(self):
         """Verify index.html loads and runs without JavaScript errors."""
-        # Navigate to index
-        self.page.goto(self.base_url + '/')
-        
-        # Wait for main scene canvas to appear
-        self.page.wait_for_selector('#scene', timeout=10000)
-        
+        # Navigate to index. Use 'domcontentloaded' so slow external CDN
+        # resources (three.js / leaflet) do not stall the navigation on
+        # CI hosts with tight network budgets (e.g. WSL / corporate proxy).
+        self.page.goto(self.base_url + '/', wait_until='domcontentloaded', timeout=30000)
+
+        # Wait for main scene canvas to be attached in the DOM. The canvas
+        # is declared directly in index.html so 'attached' is sufficient and
+        # avoids flaky visibility races on slow CI runners.
+        self.page.wait_for_selector('#scene', state='attached', timeout=30000)
+
         # Give time for Three.js CDN to load and initialize
         time.sleep(2)
-        
+
         # Check for page errors (exceptions)
         if self.page_errors:
             self.fail(f"Page errors detected:\n" + "\n".join(self.page_errors))
-        
+
         # Check for console errors (filtered)
         if self.js_errors:
             self.fail(f"Console errors detected:\n" + "\n".join(self.js_errors))
     
     def test_main_ui_elements_visible(self):
         """Verify all main UI elements are present and visible."""
-        self.page.goto(self.base_url + '/')
-        
+        self.page.goto(self.base_url + '/', wait_until='domcontentloaded', timeout=30000)
+
         # List of critical selectors that must exist and be visible
         critical_elements = [
             '#scene',      # Main 3D canvas
@@ -151,7 +161,10 @@ class ViewSimulationTests(BrowserTestCase):
             '#htV',        # Height value display
             '#bXsec'       # Cross-section button
         ]
-        
+
+        # Wait for DOM to settle before probing visibility
+        self.page.wait_for_selector('#scene', state='attached', timeout=30000)
+
         for selector in critical_elements:
             locator = self.page.locator(selector)
             # Check element exists
@@ -167,11 +180,11 @@ class ViewSimulationTests(BrowserTestCase):
     
     def test_floor_slider_updates_display(self):
         """Verify floor slider updates the floor number display."""
-        self.page.goto(self.base_url + '/')
-        
-        # Wait for scene canvas to be ready
-        self.page.wait_for_selector('#scene', timeout=10000)
-        
+        self.page.goto(self.base_url + '/', wait_until='domcontentloaded', timeout=30000)
+
+        # Wait for scene canvas to be ready (attached in DOM is enough)
+        self.page.wait_for_selector('#scene', state='attached', timeout=30000)
+
         # Wait a moment for JavaScript to initialize
         time.sleep(1)
         
@@ -199,8 +212,8 @@ class ViewSimulationTests(BrowserTestCase):
     
     def test_all_core_js_modules_accessible(self):
         """Verify core JavaScript modules can be fetched (safety net)."""
-        self.page.goto(self.base_url + '/')
-        
+        self.page.goto(self.base_url + '/', wait_until='domcontentloaded', timeout=30000)
+
         core_modules = [
             '/js/main.js',
             '/js/constants.js',

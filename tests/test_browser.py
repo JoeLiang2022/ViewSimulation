@@ -230,5 +230,54 @@ class ViewSimulationTests(BrowserTestCase):
             )
 
 
+class CdnDegradedTests(BrowserTestCase):
+    """測試當 Three.js CDN 無法使用時的降級行為"""
+    
+    def test_floor_display_updates_when_three_cdn_blocked(self):
+        """測試：即使 Three.js CDN 被攔截，樓層顯示仍能正常更新"""
+        
+        def route_handler(route):
+            url = route.request.url
+            # 攔截所有 Three.js CDN 請求
+            if ('cdnjs.cloudflare.com' in url and 'three' in url) or \
+               ('unpkg.com' in url and 'three' in url):
+                route.abort()
+            else:
+                route.continue_()
+        
+        # 在導航前設定路由攔截
+        self.page.route('**/*', route_handler)
+        
+        # 導航到首頁
+        self.page.goto(self.base_url + '/', wait_until='domcontentloaded', timeout=30000)
+        
+        # 等待 floor slider 出現
+        self.page.wait_for_selector('#floor', state='attached', timeout=30000)
+        
+        # 等待 #flN 元素出現
+        self.page.wait_for_selector('#flN', state='attached', timeout=30000)
+        
+        # 填入值 50 並觸發 input 事件
+        self.page.fill('#floor', '50')
+        self.page.dispatch_event('#floor', 'input')
+        
+        # 等待 #flN 顯示更新為 '50'（如果 CDN 被攔截導致事件未綁定，此處會 timeout）
+        try:
+            self.page.wait_for_function(
+                "document.querySelector('#flN').textContent === '50'",
+                timeout=10000
+            )
+        except Exception:
+            actual = self.page.locator('#flN').text_content()
+            self.fail(
+                f"Floor display did not update to '50' when Three.js CDN was blocked; got '{actual}'"
+            )
+        
+        # 驗證顯示值應該是 '50'
+        actual_text = self.page.locator('#flN').text_content()
+        self.assertEqual(actual_text, '50', 
+                        f"Expected floor display to be '50', got '{actual_text}'")
+
+
 if __name__ == '__main__':
     unittest.main()

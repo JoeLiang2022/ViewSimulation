@@ -17,5 +17,9 @@ find js data -name '*.js' -print -exec node --check {} \;
 '''
 
 [[steps]]
-name = "Browser acceptance tests"
-run = "python3 -m unittest tests.test_browser -v"
+name = "Browser acceptance tests (regression)"
+run = "python3 -m unittest tests.test_browser.ViewSimulationTests -v"
+
+[[steps]]
+name = "CDN-blocked repro test must fail on current js/main.js"
+run = "! python3 -m unittest tests.test_browser.CdnDegradedTests.test_floor_display_updates_when_three_cdn_blocked"

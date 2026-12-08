@@ -43,6 +43,30 @@ function waitForDependencies(timeoutMs = 10000) {
 async function main() {
   const loadingScreen = document.getElementById('loading-screen');
   const fallbackMessage = document.getElementById('fallback-message');
+  const floorSlider = document.getElementById('floor');
+
+  // 立刻綁定最小 UI handler，不依賴 Three.js
+  // 這樣即使 CDN 失敗，樓層顯示仍能更新
+  function updateFloorDisplay(floor) {
+    document.getElementById('flN').textContent = floor;
+    const eyeHeight = floorToEyeHeight(floor);
+    document.getElementById('htV').textContent = Math.round(eyeHeight);
+    
+    const tag = document.getElementById('flTag');
+    // 此時 getObserver() 尚未定義，使用預設 23F（遠雄明玥）
+    const maxFloor = 23;
+    if (floor <= maxFloor) {
+      tag.textContent = '實際樓層';
+      tag.className = 'tag real';
+    } else {
+      tag.textContent = '假設加高(本案' + maxFloor + '樓)';
+      tag.className = 'tag hyp';
+    }
+  }
+
+  // 立刻綁定並執行一次，確保初始顯示正確
+  floorSlider.addEventListener('input', () => updateFloorDisplay(+floorSlider.value));
+  updateFloorDisplay(+floorSlider.value);
 
   // WebGL 檢查
   if (!checkWebGLSupport()) {
@@ -162,8 +186,6 @@ async function main() {
   }
 
   // --- UI 更新 ---
-  const floorSlider = document.getElementById('floor');
-
   function formatDistance(meters) {
     return (meters / 1000).toFixed(1) + 'km';
   }
@@ -175,16 +197,10 @@ async function main() {
     chip.querySelector('.t').textContent = result.ok ? '看得到' : '被擋住';
   }
 
-  function refresh() {
-    const floor = +floorSlider.value;
-    const eyeHeight = floorToEyeHeight(floor);
-
-    // 自動調整預設俯角：樓層越高，稍微向下看，避免地面蓋住視野
-    // 不覆寫使用者手動拖曳的 pitch
-    // (只在按鈕觸發時會 setPitch，手動拖曳直接改 pitch 值)
-
-    // 更新樓層顯示
+  // 更新樓層顯示（獨立函式，可在 Three.js 載入前/後都使用）
+  function updateFloorDisplayFull(floor) {
     document.getElementById('flN').textContent = floor;
+    const eyeHeight = floorToEyeHeight(floor);
     document.getElementById('htV').textContent = Math.round(eyeHeight);
 
     const tag = document.getElementById('flTag');
@@ -195,6 +211,18 @@ async function main() {
       tag.textContent = '假設加高(本案' + getObserver().fl + '樓)';
       tag.className = 'tag hyp';
     }
+  }
+
+  function refresh() {
+    const floor = +floorSlider.value;
+    const eyeHeight = floorToEyeHeight(floor);
+
+    // 自動調整預設俯角：樓層越高，稍微向下看，避免地面蓋住視野
+    // 不覆寫使用者手動拖曳的 pitch
+    // (只在按鈕觸發時會 setPitch，手動拖曳直接改 pitch 值)
+
+    // 更新樓層顯示（使用完整版本，包含 getObserver()）
+    updateFloorDisplayFull(floor);
 
     // 計算視線
     const seaResult = checkVisibility(TARGETS.SEA, eyeHeight, getObserver());
@@ -246,6 +274,7 @@ async function main() {
   })();
 
   // --- 事件綁定 ---
+  // 疊加完整 refresh（早期已綁定最小 handler）
   floorSlider.addEventListener('input', refresh);
 
   document.getElementById('bSea').onclick = () => {

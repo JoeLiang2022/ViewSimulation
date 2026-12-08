@@ -231,10 +231,19 @@ class ViewSimulationTests(BrowserTestCase):
 
 
 class CdnDegradedTests(BrowserTestCase):
-    """測試當 Three.js CDN 無法使用時的降級行為"""
+    """測試當 Three.js CDN 無法使用時的降級行為
+    
+    這個測試類別是 R2 的回歸測試：確保樓層顯示更新不依賴 Three.js 載入。
+    修正前：CDN 超時導致 floorSlider event listener 從未綁定，#flN 永遠是 23
+    修正後：在 waitForDependencies 之前就綁定最小 handler，UI 正常更新
+    """
     
     def test_floor_display_updates_when_three_cdn_blocked(self):
-        """測試：即使 Three.js CDN 被攔截，樓層顯示仍能正常更新"""
+        """測試：即使 Three.js CDN 被攔截，樓層顯示仍能正常更新
+        
+        回歸測試 (R2)：重現 WSL runner 上 CDN 超時導致 UI 無法更新的問題。
+        此測試必須在修正前失敗、修正後通過。
+        """
         
         def route_handler(route):
             url = route.request.url

@@ -43,6 +43,38 @@ function waitForDependencies(timeoutMs = 10000) {
 async function main() {
   const loadingScreen = document.getElementById('loading-screen');
   const fallbackMessage = document.getElementById('fallback-message');
+  const floorSlider = document.getElementById('floor');
+
+  // --- 觀測建案狀態（提前宣告，供最小 UI handler 使用）---
+  // 不依賴 Three.js，單一來源為 data/buildings.js
+  // 初始選擇 obs:true 的建案（遠雄明玥 27F，BUILDINGS[0]）
+  let observerIndex = BUILDINGS.findIndex(b => b.obs);
+  if (observerIndex < 0) observerIndex = 0;
+  function getObserver() { return BUILDINGS[observerIndex]; }
+
+  // 更新樓層顯示（純 DOM，不依賴 Three.js）
+  // 此函式同時被最小 UI handler 與 refresh() 呼叫，確保單一寫入路徑
+  function updateFloorDisplay(floor) {
+    document.getElementById('flN').textContent = floor;
+    const eyeHeight = floorToEyeHeight(floor);
+    document.getElementById('htV').textContent = Math.round(eyeHeight);
+
+    const tag = document.getElementById('flTag');
+    const maxFloor = getObserver().fl;
+    if (floor <= maxFloor) {
+      tag.textContent = '實際樓層';
+      tag.className = 'tag real';
+    } else {
+      tag.textContent = '假設加高(本案' + maxFloor + '樓)';
+      tag.className = 'tag hyp';
+    }
+  }
+
+  // 立刻綁定並執行一次，確保 CDN 失敗時 #flN、#htV、#flTag 仍能更新
+  // Three.js 成功載入後，此 handler 會被 refresh 取代（見下方事件綁定）
+  const minimalFloorHandler = () => updateFloorDisplay(+floorSlider.value);
+  floorSlider.addEventListener('input', minimalFloorHandler);
+  updateFloorDisplay(+floorSlider.value);
 
   // WebGL 檢查
   if (!checkWebGLSupport()) {
@@ -64,7 +96,7 @@ async function main() {
   const { scene, camera, renderer, decorGroup, buildingMeshes, terrainMesh } = initScene(canvas, TARGETS.BRIDGE);
 
   // --- 狀態變數 ---
-  let observerIndex = 0;
+  // observerIndex / getObserver 已於 main() 開頭宣告
   let yaw = Math.atan2(TARGETS.SEA[0] - getObserver().e, TARGETS.SEA[1] - getObserver().n);
   let pitch = -0.35;  // 預設俯瞰角度，確保能看到地面
   let fieldOfView = 60;
@@ -85,8 +117,6 @@ async function main() {
 
   // 可切換視點列表
   const viewpointIndices = BUILDINGS.map((b, i) => i).filter(i => BUILDINGS[i].obs || BUILDINGS[i].vp);
-
-  function getObserver() { return BUILDINGS[observerIndex]; }
 
   // --- 隱藏目前觀測建物 mesh ---
   function updateBuildingVisibility() {
@@ -162,8 +192,6 @@ async function main() {
   }
 
   // --- UI 更新 ---
-  const floorSlider = document.getElementById('floor');
-
   function formatDistance(meters) {
     return (meters / 1000).toFixed(1) + 'km';
   }
@@ -183,18 +211,8 @@ async function main() {
     // 不覆寫使用者手動拖曳的 pitch
     // (只在按鈕觸發時會 setPitch，手動拖曳直接改 pitch 值)
 
-    // 更新樓層顯示
-    document.getElementById('flN').textContent = floor;
-    document.getElementById('htV').textContent = Math.round(eyeHeight);
-
-    const tag = document.getElementById('flTag');
-    if (floor <= getObserver().fl) {
-      tag.textContent = '實際樓層';
-      tag.className = 'tag real';
-    } else {
-      tag.textContent = '假設加高(本案' + getObserver().fl + '樓)';
-      tag.className = 'tag hyp';
-    }
+    // 更新樓層顯示（與最小 handler 共用同一函式，見 main() 開頭）
+    updateFloorDisplay(floor);
 
     // 計算視線
     const seaResult = checkVisibility(TARGETS.SEA, eyeHeight, getObserver());
@@ -246,6 +264,9 @@ async function main() {
   })();
 
   // --- 事件綁定 ---
+  // Three.js 已成功載入，移除最小 handler 並換成完整 refresh
+  // （refresh 內部仍會呼叫 updateFloorDisplay，確保 #flN/#htV/#flTag 更新）
+  floorSlider.removeEventListener('input', minimalFloorHandler);
   floorSlider.addEventListener('input', refresh);
 
   document.getElementById('bSea').onclick = () => {

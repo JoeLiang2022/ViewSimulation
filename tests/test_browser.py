@@ -210,6 +210,13 @@ class ViewSimulationTests(BrowserTestCase):
         updated_floor = self.page.locator('#flN').text_content()
         self.assertEqual(updated_floor, '50', "Floor number display should show '50'")
     
+    def test_floor_display_updates_when_three_cdn_blocked(self):
+        self.page.route("**/three.min.js", lambda route: route.abort())
+        self.page.goto(self.base_url + '/', wait_until='domcontentloaded')
+        self.assertIsNone(self.page.evaluate("window.THREE || null"))
+        self.page.locator('#floor').fill('50')
+        self.assertEqual(self.page.locator('#flN').inner_text(), '50')
+
     def test_all_core_js_modules_accessible(self):
         """Verify core JavaScript modules can be fetched (safety net)."""
         self.page.goto(self.base_url + '/', wait_until='domcontentloaded', timeout=30000)

@@ -114,6 +114,11 @@
 
 <!-- 外部依賴（含錯誤處理） -->
 <script>
+  const floorControl = document.getElementById('floor');
+  floorControl.addEventListener('input', () => {
+    document.getElementById('flN').textContent = floorControl.value;
+  });
+
   // CDN 載入狀態追蹤
   window.__cdnStatus = { three: false, leaflet: false };
 </script>
